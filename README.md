@@ -90,6 +90,8 @@
 
 ```
 analysis/analyze.py   분석 코드 (정제 → 의제 → 키워드·특성추출 → 표·그래프 저장)
+analysis/keyword_compare.py
+                      같은 의제 안에서 언론사별 강조·축소 키워드 비교 (로그 오즈비, 작업 중)
 results/              분석 결과 (비교표 엑셀 1개, 그래프 8개)
 requirements.txt      필요한 파이썬 패키지
 ```
