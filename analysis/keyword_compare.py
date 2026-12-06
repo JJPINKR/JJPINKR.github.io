@@ -38,12 +38,21 @@ MIN_SHARE_DOWN = 2.0    # 축소어: 다른 언론사 기사 중 2% 이상에 �
 TOP_N = 10
 
 NUMLIKE = re.compile(r"^[\d.,%~\-+/]+[가-힣]{0,2}$")
+ENGLISH_WORD = re.compile(r"^[a-z]{5,}$")
 # 기사 내용이 아니라 형식(사진 캡션, 저작권 문구 등)에서 나오는 단어
 STOP_FORMAT = {
     "사진", "제공", "기자", "뉴스", "무단", "전재", "재배포", "금지", "저작권", "그래픽", "자료", "출처",
     "이미지", "사진제공", "연합뉴스", "뉴시스", "뉴스1", "게티이미지뱅크", "게티이미지", "클립아트코리아",
     "전경", "왼쪽", "오른쪽", "가운데", "기념촬영",
+    # 사진 캡션
+    "전광판", "ci", "조감", "조감도", "투시도", "로고", "촬영", "홍보", "기념", "본점", "사옥", "페이지",
+    "딜링룸", "딜링", "표시", "포즈", "앞줄", "뒷줄", "기념사진", "캡처",
+    # 자동 생성 공시·시세 기사, 속보 표기
+    "전년비", "잠정", "계약기간", "계약금액", "배당금총액", "시가배당율", "예정일", "buy", "속보", "상보", "종합",
+    # 방송·연재·의견 기사 표기
+    "앵커", "출연", "방송", "vs", "칼럼", "기고", "사설", "특파원", "편집", "집슐랭", "부동산atoz", "워치", "클릭",
 }
+REPORTERS = set()   # 기고자 열에서 뽑은 기자 이름 (적재 후 채움)
 HOUSE_Z = 4.0          # 매체 형식어: 한 의제에서 z가 이 값 이상이면 '특징어로 잡힘'
 HOUSE_RATIO = 0.6      # 단어가 비교된 의제 중 60% 이상에서 특징어로 잡히면 매체 형식어
 HOUSE_MIN = 5          # 그리고 최소 5개 의제 이상
@@ -55,8 +64,10 @@ def tokens(s):
     if not isinstance(s, str):
         return out
     for t in s.split(","):
-        t = t.strip().lower()
-        if len(t) < 2 or NUMLIKE.match(t) or t in STOP_FORMAT or t in STOP_MEDIA:
+        t = t.strip(" .·'\"").lower()
+        if len(t) < 2 or NUMLIKE.match(t) or t in STOP_FORMAT or t in STOP_MEDIA or t in REPORTERS:
+            continue
+        if ENGLISH_WORD.match(t):   # company, market, opinion 같은 영문 서식어 (약어 ETF·EPS 등 4자 이하는 유지)
             continue
         out.add(t)
     return out
@@ -70,7 +81,7 @@ def disp(t):
 if CACHE and os.path.exists(CACHE):
     df = pd.read_pickle(CACHE)
 else:
-    cols = ["뉴스 식별자", "일자", "언론사", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, "URL", "분석제외 여부"]
+    cols = ["뉴스 식별자", "일자", "언론사", "기고자", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, "URL", "분석제외 여부"]
     df = pd.concat(
         [pd.read_excel(f, usecols=cols, dtype=str) for f in sorted(glob.glob(os.path.join(ROOT, "월별통합", "*.xlsx")))],
         ignore_index=True,
@@ -80,16 +91,27 @@ else:
         df.to_pickle(CACHE)
 print("분석 대상 기사", len(df))
 
+# 기자 이름(바이라인)은 키워드에서 제외
+REPORTERS.update(
+    df["기고자"].dropna().str.findall(r"([가-힣]{2,4})\s*(?:기자|특파원|선임기자|인턴기자|객원기자|논설위원|위원)").explode().dropna()
+)
+print("기자 이름", len(REPORTERS), "개 제외")
+
 # 광고성 기사(주식담보대출 '스탁론' 광고) 제외
 is_ad = df[KWCOL].fillna("").str.lower().str.contains("스탁론")
 AD_COUNTS = df[is_ad].groupby("언론사").size().reindex(MEDIA, fill_value=0)
 df = df[~is_ad].reset_index(drop=True)
 print("광고성 기사 제외:", AD_COUNTS[AD_COUNTS > 0].to_dict(), "→ 남은 기사", len(df))
 
+# 의제: 1순위 분류(통합 분류1)만 사용. 2·3순위 분류에는 의제와 무관한 기사가 섞여
+# (예: 부동산 2순위로 분류된 배당 공시 기사) 의제 안 비교를 흐리기 때문이다.
+PRIMARY_ONLY = True
+CAT_COLS = ["통합 분류1"] if PRIMARY_ONLY else ["통합 분류1", "통합 분류2", "통합 분류3"]
 agendas = [
     {x.strip()[3:] for x in r if isinstance(x, str) and x.strip().startswith("경제>")}
-    for r in df[["통합 분류1", "통합 분류2", "통합 분류3"]].itertuples(index=False)
+    for r in df[CAT_COLS].itertuples(index=False)
 ]
+print("의제가 있는 기사", sum(1 for a in agendas if a))
 
 # ---------------------------------------------------------------- 2. 의제×언론사별 단어 포함 기사 수
 y = defaultdict(Counter)      # (의제, 언론사) -> 단어별 기사 수
@@ -179,14 +201,15 @@ with pd.ExcelWriter(xl, engine="openpyxl") as w:
     pd.DataFrame({
         "항목": ["비교 방식", "통계량", "사전분포", "비교 대상 단어", "강조어 조건", "축소어 조건", "제외 기사", "제외 단어", "매체 형식어"],
         "내용": [
-            "의제별로 언론사 1곳 vs 나머지 8개사",
+            "의제별로 언론사 1곳 vs 나머지 8개사. 의제는 " + ("1순위 분류(통합 분류1)만 사용" if PRIMARY_ONLY else "통합 분류 1~3 모두 사용"),
             "정보적 사전분포 로그 오즈비 z값 (Monroe 외, 2008). |z|>1.96이면 5% 수준에서 유의",
             f"의제 전체 단어 빈도의 {ALPHA_SCALE:.0%}",
             f"의제 안에서 {MIN_TOTAL}개 이상 기사에 등장한 단어",
             f"z>0, 해당 언론사 기사 중 {MIN_SHARE_UP}% 이상에 등장",
             f"z<0, 다른 8개사 기사 중 {MIN_SHARE_DOWN}% 이상에 등장",
             "키워드에 '스탁론'이 포함된 광고성 기사: " + ", ".join(f"{m} {c:,}건" for m, c in AD_COUNTS.items() if c > 0),
-            "숫자형 토큰, 1글자, 언론사명, 사진·저작권·캡션 문구(" + ", ".join(sorted(STOP_FORMAT)) + ")",
+            "숫자형 토큰, 1글자, 5자 이상 영문 단어, 언론사명, 기고자 열에서 뽑은 기자 이름 " + f"{len(REPORTERS):,}개, "
+            "사진·저작권·캡션·기사 서식 문구(" + ", ".join(sorted(STOP_FORMAT)) + ")",
             f"한 언론사에서 비교된 의제의 {HOUSE_RATIO:.0%} 이상(최소 {HOUSE_MIN}개)에서 z≥{HOUSE_Z}인 단어 {len(HOUSE)}개. "
             "의제와 무관한 연재명·바이라인·안내 문구로 보고 2차 비교에서 제외 ('02_매체형식어' 시트)",
         ],
@@ -203,7 +226,10 @@ with pd.ExcelWriter(xl, engine="openpyxl") as w:
 
 # ---------------------------------------------------------------- 4. 그래프: 의제별 3x3 (강조 5 / 축소 5)
 ORANGE, BLUE = "#D9711C", "#2F5DA8"
-for a in AGENDAS[:6]:
+FOCUS = [a for a in ["증권_증시", "유통", "자동차", "금융_재테크", "반도체", "부동산"] if a in AGENDAS]
+for old in glob.glob(os.path.join(OUT, "특징어_*.png")):
+    os.remove(old)
+for a in FOCUS:
     r = results[a]
     fig, axes = plt.subplots(3, 3, figsize=(16, 14))
     for ax, m in zip(axes.ravel(), MEDIA):
@@ -224,9 +250,9 @@ for a in AGENDAS[:6]:
         ax.grid(axis="x", alpha=0.3)
     fig.suptitle(f"[{a}] 의제 안에서 언론사별 강조(주황)·축소(파랑) 키워드 — 다른 8개사 대비 포함 비율 차이(%p)", fontsize=14, y=1.0)
     fig.tight_layout()
-    fig.savefig(os.path.join(OUT, f"특징어_{AGENDAS.index(a) + 1:02d}_{a}.png"), dpi=110, bbox_inches="tight")
+    fig.savefig(os.path.join(OUT, f"특징어_{FOCUS.index(a) + 1}_{a}.png"), dpi=110, bbox_inches="tight")
     plt.close(fig)
 
 print("저장:", xl)
 pd.set_option("display.width", 250)
-print(summary[summary["의제"].isin(AGENDAS[:6])].to_string(index=False))
+print(summary[summary["의제"].isin(FOCUS)].to_string(index=False))
