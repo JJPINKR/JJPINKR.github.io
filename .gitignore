@@ -1,0 +1,13 @@
+# 원자료: 빅카인즈 기사 원문 포함, 용량 큼 (재배포 금지)
+data/
+월별통합/
+NewsResult_*.xlsx
+
+# 수업 자료 (저작권)
+수업 자료/
+
+# 기타
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+~$*.xlsx
