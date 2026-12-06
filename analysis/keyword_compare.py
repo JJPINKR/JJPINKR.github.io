@@ -9,9 +9,7 @@
   <작업폴더>/월별통합/*.xlsx 를 읽고 <작업폴더>/분석결과/키워드비교/ 에 결과를 저장한다.
 """
 import glob
-import math
 import os
-import re
 import sys
 from collections import Counter, defaultdict
 
@@ -20,6 +18,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import KWCOL, MEDIA, REPORTERS, STOP_FORMAT, agenda_sets, disp, load_articles, log_odds_z, tokens  # noqa: E402
+
 ROOT = sys.argv[1]
 CACHE = sys.argv[2] if len(sys.argv) > 2 else None
 OUT = os.path.join(ROOT, "분석결과", "키워드비교")
@@ -27,90 +28,23 @@ os.makedirs(OUT, exist_ok=True)
 plt.rcParams["font.family"] = "Malgun Gothic"
 plt.rcParams["axes.unicode_minus"] = False
 
-MEDIA = ["서울경제", "머니투데이", "매일경제", "헤럴드경제", "한국경제", "아시아경제", "이투데이", "이데일리", "파이낸셜뉴스"]
-KWCOL = "키워드"
-
 # ---------------------------------------------------------------- 설정
 ALPHA_SCALE = 0.01      # 사전분포 크기: 의제 전체 빈도의 1%를 가상 관측치로 더함
 MIN_TOTAL = 50          # 의제 안에서 최소 50개 기사에 나온 단어만 비교
 MIN_SHARE_UP = 1.0      # 강조어: 해당 언론사 기사 중 1% 이상에 등장
 MIN_SHARE_DOWN = 2.0    # 축소어: 다른 언론사 기사 중 2% 이상에 등장
 TOP_N = 10
-
-NUMLIKE = re.compile(r"^[\d.,%~\-+/]+[가-힣]{0,2}$")
-ENGLISH_WORD = re.compile(r"^[a-z]{5,}$")
-# 기사 내용이 아니라 형식(사진 캡션, 저작권 문구 등)에서 나오는 단어
-STOP_FORMAT = {
-    "사진", "제공", "기자", "뉴스", "무단", "전재", "재배포", "금지", "저작권", "그래픽", "자료", "출처",
-    "이미지", "사진제공", "연합뉴스", "뉴시스", "뉴스1", "게티이미지뱅크", "게티이미지", "클립아트코리아",
-    "전경", "왼쪽", "오른쪽", "가운데", "기념촬영",
-    # 사진 캡션
-    "전광판", "ci", "조감", "조감도", "투시도", "로고", "촬영", "홍보", "기념", "본점", "사옥", "페이지",
-    "딜링룸", "딜링", "표시", "포즈", "앞줄", "뒷줄", "기념사진", "캡처",
-    # 자동 생성 공시·시세 기사, 속보 표기
-    "전년비", "잠정", "계약기간", "계약금액", "배당금총액", "시가배당율", "예정일", "buy", "속보", "상보", "종합",
-    # 방송·연재·의견 기사 표기
-    "앵커", "출연", "방송", "vs", "칼럼", "기고", "사설", "특파원", "편집", "집슐랭", "부동산atoz", "워치", "클릭",
-}
-REPORTERS = set()   # 기고자 열에서 뽑은 기자 이름 (적재 후 채움)
 HOUSE_Z = 4.0          # 매체 형식어: 한 의제에서 z가 이 값 이상이면 '특징어로 잡힘'
 HOUSE_RATIO = 0.6      # 단어가 비교된 의제 중 60% 이상에서 특징어로 잡히면 매체 형식어
 HOUSE_MIN = 5          # 그리고 최소 5개 의제 이상
-STOP_MEDIA = set(MEDIA) | {"mt", "edaily", "fn", "fnnews", "mk", "hankyung", "asiae", "etoday", "heraldcorp", "sedaily"}
 
-
-def tokens(s):
-    out = set()
-    if not isinstance(s, str):
-        return out
-    for t in s.split(","):
-        t = t.strip(" .·'\"").lower()
-        if len(t) < 2 or NUMLIKE.match(t) or t in STOP_FORMAT or t in STOP_MEDIA or t in REPORTERS:
-            continue
-        if ENGLISH_WORD.match(t):   # company, market, opinion 같은 영문 서식어 (약어 ETF·EPS 등 4자 이하는 유지)
-            continue
-        out.add(t)
-    return out
-
-
-def disp(t):
-    return t.upper() if t.isascii() and len(t) <= 4 else t
-
-
-# ---------------------------------------------------------------- 1. 적재·정제 (analyze.py와 동일 기준)
-if CACHE and os.path.exists(CACHE):
-    df = pd.read_pickle(CACHE)
-else:
-    cols = ["뉴스 식별자", "일자", "언론사", "기고자", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, "URL", "분석제외 여부"]
-    df = pd.concat(
-        [pd.read_excel(f, usecols=cols, dtype=str) for f in sorted(glob.glob(os.path.join(ROOT, "월별통합", "*.xlsx")))],
-        ignore_index=True,
-    )
-    df = df[df["분석제외 여부"].isna()].drop_duplicates("URL").drop_duplicates("뉴스 식별자").reset_index(drop=True)
-    if CACHE:
-        df.to_pickle(CACHE)
-print("분석 대상 기사", len(df))
-
-# 기자 이름(바이라인)은 키워드에서 제외
-REPORTERS.update(
-    df["기고자"].dropna().str.findall(r"([가-힣]{2,4})\s*(?:기자|특파원|선임기자|인턴기자|객원기자|논설위원|위원)").explode().dropna()
-)
-print("기자 이름", len(REPORTERS), "개 제외")
-
-# 광고성 기사(주식담보대출 '스탁론' 광고) 제외
-is_ad = df[KWCOL].fillna("").str.lower().str.contains("스탁론")
-AD_COUNTS = df[is_ad].groupby("언론사").size().reindex(MEDIA, fill_value=0)
-df = df[~is_ad].reset_index(drop=True)
-print("광고성 기사 제외:", AD_COUNTS[AD_COUNTS > 0].to_dict(), "→ 남은 기사", len(df))
+# ---------------------------------------------------------------- 1. 적재·정제 (common.load_articles)
+df, AD_COUNTS = load_articles(ROOT, CACHE)
 
 # 의제: 1순위 분류(통합 분류1)만 사용. 2·3순위 분류에는 의제와 무관한 기사가 섞여
 # (예: 부동산 2순위로 분류된 배당 공시 기사) 의제 안 비교를 흐리기 때문이다.
 PRIMARY_ONLY = True
-CAT_COLS = ["통합 분류1"] if PRIMARY_ONLY else ["통합 분류1", "통합 분류2", "통합 분류3"]
-agendas = [
-    {x.strip()[3:] for x in r if isinstance(x, str) and x.strip().startswith("경제>")}
-    for r in df[CAT_COLS].itertuples(index=False)
-]
+agendas = agenda_sets(df, PRIMARY_ONLY)
 print("의제가 있는 기사", sum(1 for a in agendas if a))
 
 # ---------------------------------------------------------------- 2. 의제×언론사별 단어 포함 기사 수
@@ -141,8 +75,7 @@ def compare(agenda, exclude=frozenset()):
         nr = sum(total[w] - ym[w] for w in vocab)
         for w in vocab:
             yi, yj, aw = ym[w], total[w] - ym[w], alpha[w]
-            d = math.log((yi + aw) / (nm + a0 - yi - aw)) - math.log((yj + aw) / (nr + a0 - yj - aw))
-            z = d / math.sqrt(1 / (yi + aw) + 1 / (yj + aw))
+            z = log_odds_z(yi, yj, aw, nm, nr, a0)
             rows.append((m, w, disp(w), z, yi, dm, yi / dm * 100, yj / dr * 100))
     t = pd.DataFrame(rows, columns=["언론사", "w", "키워드", "z", "해당사 기사수", "해당사 의제기사수", "해당사 비율(%)", "다른 8개사 비율(%)"])
     t["차이(%p)"] = t["해당사 비율(%)"] - t["다른 8개사 비율(%)"]
@@ -152,8 +85,8 @@ def compare(agenda, exclude=frozenset()):
 
 
 def pick(t):
-    up = t[(t["z"] > 0) & (t["해당사 비율(%)"] >= MIN_SHARE_UP)].sort_values("z", ascending=False)
-    down = t[(t["z"] < 0) & (t["다른 8개사 비율(%)"] >= MIN_SHARE_DOWN)].sort_values("z")
+    up = t[(t["z"] > 0) & (t["해당사 비율(%)"] >= MIN_SHARE_UP)].sort_values(["z", "키워드"], ascending=[False, True])
+    down = t[(t["z"] < 0) & (t["다른 8개사 비율(%)"] >= MIN_SHARE_DOWN)].sort_values(["z", "키워드"])
     parts = []
     for m in MEDIA:
         u = up[up["언론사"] == m].head(TOP_N).assign(구분="강조", 순위=range(1, TOP_N + 1)[: min(TOP_N, (up["언론사"] == m).sum())])
