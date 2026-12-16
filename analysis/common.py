@@ -14,6 +14,7 @@ import pandas as pd
 
 MEDIA = ["서울경제", "머니투데이", "매일경제", "헤럴드경제", "한국경제", "아시아경제", "이투데이", "이데일리", "파이낸셜뉴스"]
 KWCOL = "키워드"
+TRCOL = "특성추출(가중치순 상위 50개)"
 
 NUMLIKE = re.compile(r"^[\d.,%~\-+/]+[가-힣]{0,2}$")   # 1866억, 11.3%, 4분기 같은 숫자형 토큰
 ENGLISH_WORD = re.compile(r"^[a-z]{5,}$")                # company, market 같은 영문 서식어 (ETF·EPS 등 4자 이하 약어는 유지)
@@ -38,17 +39,18 @@ REPORTER_PATTERN = r"([가-힣]{2,4})\s*(?:기자|특파원|선임기자|인턴�
 COLUMNS = ["뉴스 식별자", "일자", "언론사", "기고자", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, "URL", "분석제외 여부"]
 
 
-def load_articles(root, cache=None):
+def load_articles(root, cache=None, extra_cols=()):
     """정제된 기사표와 언론사별 광고성 기사 제외 수를 돌려준다.
 
     1) 빅카인즈 '분석제외'(중복·예외) 기사 제거  2) URL·뉴스 식별자 중복 제거
     3) 기고자 열에서 기자 이름 수집(REPORTERS)    4) 키워드에 '스탁론'이 든 광고성 기사 제외
+    extra_cols: 기본 열 외에 더 읽을 열 (예: TRCOL). 캐시에 그 열이 없으면 원자료를 다시 읽는다.
     """
-    if cache and os.path.exists(cache):
-        df = pd.read_pickle(cache)
-    else:
+    cols = COLUMNS + [c for c in extra_cols if c not in COLUMNS]
+    df = pd.read_pickle(cache) if cache and os.path.exists(cache) else None
+    if df is None or not set(cols) <= set(df.columns):
         files = sorted(glob.glob(os.path.join(root, "월별통합", "*.xlsx")))
-        df = pd.concat([pd.read_excel(f, usecols=COLUMNS, dtype=str) for f in files], ignore_index=True)
+        df = pd.concat([pd.read_excel(f, usecols=cols, dtype=str) for f in files], ignore_index=True)
         df = df[df["분석제외 여부"].isna()].drop_duplicates("URL").drop_duplicates("뉴스 식별자").reset_index(drop=True)
         if cache:
             df.to_pickle(cache)
