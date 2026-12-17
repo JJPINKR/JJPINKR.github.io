@@ -1,7 +1,10 @@
 """분석 스크립트가 함께 쓰는 적재·정제·토큰화·통계 함수
 
 - load_articles: 월별 통합 엑셀을 읽고 정제 (분석제외·URL 중복 제거, 광고성 기사 제외, 기자 이름 수집)
-- tokens: 빅카인즈 '키워드' 문자열 → 분석용 단어 집합 (기사 단위 중복 제거)
+- tokens: 키워드 문자열 → 분석용 단어 집합 (기사 단위 중복 제거)
+
+이 프로젝트에서 '키워드'는 빅카인즈 '특성추출(가중치순 상위 50개)' 항목을 뜻한다(KWCOL).
+빅카인즈 '키워드' 항목(본문 명사 전체, ADCOL)은 광고성 기사를 가려낼 때만 쓴다.
 - agenda_sets: 통합 분류 → 기사별 경제 의제 집합
 - log_odds_z: 정보적 사전분포 로그 오즈비 z값 (Monroe, Colaresi & Quinn, 2008)
 """
@@ -13,8 +16,9 @@ import re
 import pandas as pd
 
 MEDIA = ["서울경제", "머니투데이", "매일경제", "헤럴드경제", "한국경제", "아시아경제", "이투데이", "이데일리", "파이낸셜뉴스"]
-KWCOL = "키워드"
 TRCOL = "특성추출(가중치순 상위 50개)"
+KWCOL = TRCOL       # 분석에 쓰는 키워드 = 빅카인즈 특성추출 항목
+ADCOL = "키워드"     # 빅카인즈 키워드 항목: 광고성 기사 판별에만 사용
 
 NUMLIKE = re.compile(r"^[\d.,%~\-+/]+[가-힣]{0,2}$")   # 1866억, 11.3%, 4분기 같은 숫자형 토큰
 ENGLISH_WORD = re.compile(r"^[a-z]{5,}$")                # company, market 같은 영문 서식어 (ETF·EPS 등 4자 이하 약어는 유지)
@@ -36,7 +40,7 @@ STOP_MEDIA = set(MEDIA) | {"mt", "edaily", "fn", "fnnews", "mk", "hankyung", "as
 REPORTERS = set()   # load_articles가 기고자 열에서 뽑은 기자 이름으로 채운다
 
 REPORTER_PATTERN = r"([가-힣]{2,4})\s*(?:기자|특파원|선임기자|인턴기자|객원기자|논설위원|위원)"
-COLUMNS = ["뉴스 식별자", "일자", "언론사", "기고자", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, "URL", "분석제외 여부"]
+COLUMNS = ["뉴스 식별자", "일자", "언론사", "기고자", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, ADCOL, "URL", "분석제외 여부"]
 
 
 def load_articles(root, cache=None, extra_cols=()):
@@ -59,7 +63,7 @@ def load_articles(root, cache=None, extra_cols=()):
     REPORTERS.update(df["기고자"].dropna().str.findall(REPORTER_PATTERN).explode().dropna())
     print("기자 이름", len(REPORTERS), "개 제외")
 
-    is_ad = df[KWCOL].fillna("").str.lower().str.contains("스탁론")
+    is_ad = df[ADCOL].fillna("").str.lower().str.contains("스탁론")
     ad_counts = df[is_ad].groupby("언론사").size().reindex(MEDIA, fill_value=0)
     df = df[~is_ad].reset_index(drop=True)
     print("광고성 기사 제외:", ad_counts[ad_counts > 0].to_dict(), "→ 남은 기사", len(df))
@@ -67,7 +71,7 @@ def load_articles(root, cache=None, extra_cols=()):
 
 
 def tokens(s):
-    """'키워드' 문자열 → 분석용 단어 집합."""
+    """키워드(특성추출) 문자열 → 분석용 단어 집합."""
     out = set()
     if not isinstance(s, str):
         return out

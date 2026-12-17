@@ -1,6 +1,6 @@
 """2026년 1~9월 경제일간지 경제뉴스 의제·키워드 분석 (프로젝트 계획서 기준)
 
-키워드는 빅카인즈 '키워드' 항목을 쓰며, 정제 규칙(common.tokens)과 광고성 기사 제외는 다른 분석 코드와 같다.
+키워드는 빅카인즈 '특성추출(가중치순 상위 50개)' 항목을 쓰며, 정제 규칙(common.tokens)과 광고성 기사 제외는 다른 분석 코드와 같다.
 
 사용법: python analysis/analyze.py <작업폴더>
   <작업폴더>/월별통합/*.xlsx (빅카인즈 월별 통합 파일)을 읽고, <작업폴더>/분석결과/ 에 표와 그래프를 저장한다.
@@ -19,7 +19,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
-from common import disp, tokens  # noqa: E402
+from common import ADCOL, KWCOL, disp, tokens  # noqa: E402
 
 ROOT = sys.argv[1]
 OUT = os.path.join(ROOT, "분석결과")
@@ -29,10 +29,9 @@ plt.rcParams["axes.unicode_minus"] = False
 plt.rcParams["figure.dpi"] = 110
 
 MEDIA = ["서울경제", "머니투데이", "매일경제", "헤럴드경제", "한국경제", "아시아경제", "이투데이", "이데일리", "파이낸셜뉴스"]
-KWCOL = "키워드"
 
 # ------------------------------------------------------------------ 1. 적재·정제
-cols = ["뉴스 식별자", "일자", "언론사", "기고자", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, "URL", "분석제외 여부"]
+cols = ["뉴스 식별자", "일자", "언론사", "기고자", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, ADCOL, "URL", "분석제외 여부"]
 raw = pd.concat(
     [pd.read_excel(f, usecols=cols, dtype=str) for f in sorted(glob.glob(os.path.join(ROOT, "월별통합", "*.xlsx")))],
     ignore_index=True,
@@ -45,7 +44,7 @@ log.append(("URL 중복 제거 후", len(df)))
 df = df.drop_duplicates("뉴스 식별자")
 log.append(("뉴스 식별자 중복 제거 후", len(df)))
 common.REPORTERS.update(df["기고자"].dropna().str.findall(common.REPORTER_PATTERN).explode().dropna())
-df = df[~df[KWCOL].fillna("").str.lower().str.contains("스탁론")]
+df = df[~df[ADCOL].fillna("").str.lower().str.contains("스탁론")]
 log.append(("광고성(스탁론) 기사 제외 후 (= 최종 분석 대상)", len(df)))
 df = df.reset_index(drop=True)
 df["월"] = df["일자"].str[:6].map(lambda s: f"{int(s[4:])}월")
@@ -199,7 +198,7 @@ KW = analyze(KWCOL, "키워드")
 
 # 월별 급등 키워드: 빈도 상위는 '시장·확대·기업' 같은 일반어가 매달 차지하므로,
 # 어느 달에 MIN_PEAK% 이상 나온 단어 가운데 최고 월 비율이 9개월 평균의 몇 배인지(급등 배율)로 순위를 매긴다.
-MIN_PEAK = 3.0
+MIN_PEAK = 1.0   # 특성추출은 기사당 50개라 월 포함률이 낮으므로 1% 기준
 _bm = KW["by_month"]
 _words = {w for mo in MONTHS for w, c in _bm[mo].items() if c / N_M[mo] * 100 >= MIN_PEAK}
 _rows = []
