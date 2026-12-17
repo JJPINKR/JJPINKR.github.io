@@ -1,8 +1,8 @@
-"""의제별 특성추출 키워드 포함률 Top10
+"""의제별 키워드 포함률 Top10과 특징어
 
-각 의제(1순위 분류)에 속한 기사만 모아, 특성추출 단어가 그 의제 기사 중 몇 %에 들어 있는지(포함률)를 센다.
+각 의제(1순위 분류)에 속한 기사만 모아, 키워드가 그 의제 기사 중 몇 %에 들어 있는지(포함률)를 센다.
 
-  포함률 = 그 단어가 특성추출에 든 고유 기사 수 ÷ 그 의제의 전체 기사 수
+  포함률 = 그 단어가 키워드에 든 고유 기사 수 ÷ 그 의제의 전체 기사 수
 
 포함률 상위 단어에는 '미국·한국·관계자'처럼 어느 의제에나 많이 나오는 범용어가 섞인다.
 그래서 두 가지를 함께 낸다.
@@ -11,7 +11,7 @@
      (그 의제 기사 중 MIN_SHARE% 이상에 나온 단어만)
 
 사용법: python analysis/agenda_traits.py <작업폴더> [캐시파일.pkl]
-  <작업폴더>/월별통합/*.xlsx 를 읽고 <작업폴더>/분석결과/의제별특성추출/ 에 결과를 저장한다.
+  <작업폴더>/월별통합/*.xlsx 를 읽고 <작업폴더>/분석결과/의제별특징어/ 에 결과를 저장한다.
 """
 import os
 import sys
@@ -23,11 +23,11 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import TRCOL, agenda_sets, disp, load_articles, log_odds_z, tokens  # noqa: E402
+from common import KWCOL, agenda_sets, disp, load_articles, log_odds_z, tokens  # noqa: E402
 
 ROOT = sys.argv[1]
 CACHE = sys.argv[2] if len(sys.argv) > 2 else None
-OUT = os.path.join(ROOT, "분석결과", "의제별특성추출")
+OUT = os.path.join(ROOT, "분석결과", "의제별특징어")
 os.makedirs(OUT, exist_ok=True)
 plt.rcParams["font.family"] = "Malgun Gothic"
 plt.rcParams["axes.unicode_minus"] = False
@@ -39,7 +39,7 @@ MIN_SHARE = 3.0      # 특징어: 그 의제 기사 중 3% 이상에 나온 단�
 HIGH_RATIO = 2.0     # 그래프에서 다른 의제 대비 2배 이상인 단어를 강조
 
 # ---------------------------------------------------------------- 1. 적재·정제
-df, AD_COUNTS = load_articles(ROOT, CACHE, extra_cols=[TRCOL])
+df, AD_COUNTS = load_articles(ROOT, CACHE)
 ags = agenda_sets(df, primary_only=True)          # 1순위 분류는 기사당 하나
 df["의제"] = [next(iter(a)) if a else None for a in ags]
 df = df[df["의제"].notna()].reset_index(drop=True)
@@ -47,7 +47,7 @@ print("1순위 경제 의제가 있는 기사", len(df))
 
 # ---------------------------------------------------------------- 2. 의제별 단어 포함 기사 수
 cnt, n_docs = {}, Counter()
-for a, s in zip(df["의제"], df[TRCOL]):
+for a, s in zip(df["의제"], df[KWCOL]):
     cnt.setdefault(a, Counter()).update(tokens(s))
     n_docs[a] += 1
 AGENDAS = sorted(n_docs, key=lambda a: -n_docs[a])
@@ -69,12 +69,12 @@ for a in AGENDAS:
         if yi == 0:
             continue
         rows.append((a, disp(w), yi, na, yi / na * 100, yo / no * 100, log_odds_z(yi, yo, alpha[w], sa, so, a0)))
-T = pd.DataFrame(rows, columns=["의제", "특성추출", "기사수", "의제 기사수", "포함률(%)", "다른 의제 포함률(%)", "z"])
+T = pd.DataFrame(rows, columns=["의제", "키워드", "기사수", "의제 기사수", "포함률(%)", "다른 의제 포함률(%)", "z"])
 T["차이(%p)"] = T["포함률(%)"] - T["다른 의제 포함률(%)"]
 T["배율"] = T["포함률(%)"] / T["다른 의제 포함률(%)"].where(T["다른 의제 포함률(%)"] > 0)
 
-COLS = ["의제", "순위", "특성추출", "포함률(%)", "다른 의제 포함률(%)", "배율", "z", "기사수", "의제 기사수"]
-top = (T.sort_values(["의제", "포함률(%)", "특성추출"], ascending=[True, False, True]).groupby("의제").head(TOP_N)
+COLS = ["의제", "순위", "키워드", "포함률(%)", "다른 의제 포함률(%)", "배율", "z", "기사수", "의제 기사수"]
+top = (T.sort_values(["의제", "포함률(%)", "키워드"], ascending=[True, False, True]).groupby("의제").head(TOP_N)
        .assign(순위=lambda d: d.groupby("의제").cumcount() + 1))
 feat = (T[(T["z"] > 0) & (T["포함률(%)"] >= MIN_SHARE)].sort_values(["의제", "z"], ascending=[True, False]).groupby("의제").head(TOP_N)
         .assign(순위=lambda d: d.groupby("의제").cumcount() + 1))
@@ -84,17 +84,17 @@ feat = feat.sort_values(["의제", "순위"], key=lambda s: s.map(order) if s.na
 
 
 def wide(t):
-    w = t.assign(v=lambda d: d["특성추출"] + " (" + d["포함률(%)"].round(1).astype(str) + "%)")
+    w = t.assign(v=lambda d: d["키워드"] + " (" + d["포함률(%)"].round(1).astype(str) + "%)")
     return w.pivot(index="순위", columns="의제", values="v").reindex(columns=AGENDAS)
 
 
 # 여러 의제의 포함률 Top10에 함께 든 단어 = 의제를 가리지 않는 범용어
-common = (top.groupby("특성추출").agg(Top10_의제수=("의제", "size"), 의제=("의제", lambda s: ", ".join(s)))
+common = (top.groupby("키워드").agg(Top10_의제수=("의제", "size"), 의제=("의제", lambda s: ", ".join(s)))
           .sort_values("Top10_의제수", ascending=False).reset_index())
 common = common[common["Top10_의제수"] >= 3]
 
 # ---------------------------------------------------------------- 3. 엑셀
-xl = os.path.join(OUT, "의제별_특성추출.xlsx")
+xl = os.path.join(OUT, "의제별_키워드.xlsx")
 with pd.ExcelWriter(xl, engine="openpyxl") as w:
     pd.DataFrame({
         "항목": ["대상", "의제", "단어", "포함률", "다른 의제 포함률·배율", "특징어", "제외 기사", "제외 단어"],
@@ -102,7 +102,7 @@ with pd.ExcelWriter(xl, engine="openpyxl") as w:
             f"1순위(통합 분류1) 경제 의제가 있는 기사 {N:,}건",
             "통합 분류1만 사용 (2·3순위에는 의제와 무관한 기사가 섞임). 의제별 기사 수: "
             + ", ".join(f"{a} {n_docs[a]:,}" for a in AGENDAS),
-            f"'{TRCOL}' 열을 쉼표로 나누고 기사 단위로 중복 제거",
+            f"'{KWCOL}' 열을 쉼표로 나누고 기사 단위로 중복 제거",
             "그 단어가 든 고유 기사 수 ÷ 그 의제 전체 기사 수",
             "같은 단어가 나머지 13개 의제 기사에 든 비율, 그리고 '포함률 ÷ 다른 의제 포함률'",
             f"정보적 사전분포 로그 오즈비 z값 상위 {TOP_N}개 (사전분포 = 전체 빈도의 {ALPHA_SCALE:.0%}, "
@@ -130,8 +130,8 @@ def grid(t, fname, title):
     fig, axes = plt.subplots(4, 4, figsize=(17, 16))
     for ax, a in zip(axes.ravel(), AGENDAS):
         d = t[t["의제"] == a].iloc[::-1]
-        ax.barh(d["특성추출"], d["포함률(%)"], color=[ORANGE if r >= HIGH_RATIO else GRAY for r in d["배율"].fillna(99)])
-        ax.barh(d["특성추출"], d["다른 의제 포함률(%)"], height=0.25, color="#14213D")
+        ax.barh(d["키워드"], d["포함률(%)"], color=[ORANGE if r >= HIGH_RATIO else GRAY for r in d["배율"].fillna(99)])
+        ax.barh(d["키워드"], d["다른 의제 포함률(%)"], height=0.25, color="#14213D")
         for yv, (v, r) in enumerate(zip(d["포함률(%)"], d["배율"])):
             ax.text(v, yv, f" {v:.1f}" + (f" (×{r:.1f})" if pd.notna(r) else ""), va="center", fontsize=8)
         ax.set_xlim(0, d["포함률(%)"].max() * 1.45)
@@ -147,8 +147,8 @@ def grid(t, fname, title):
 
 
 NOTE = f"막대 = 그 의제 기사 중 포함률(%), 가는 남색 막대 = 다른 의제 기사 중 포함률, 주황 = 다른 의제 대비 {HIGH_RATIO:.0f}배 이상"
-grid(top, "01_의제별_특성추출_포함률Top10.png", f"의제별 특성추출 포함률 상위 {TOP_N}개 — {NOTE}")
-grid(feat, "02_의제별_특성추출_특징어Top10.png", f"의제별 특성추출 특징어 상위 {TOP_N}개 (다른 의제 대비 로그 오즈비 z) — {NOTE}")
+grid(top, "01_의제별_키워드_포함률Top10.png", f"의제별 키워드 포함률 상위 {TOP_N}개 — {NOTE}")
+grid(feat, "02_의제별_키워드_특징어Top10.png", f"의제별 키워드 특징어 상위 {TOP_N}개 (다른 의제 대비 로그 오즈비 z) — {NOTE}")
 
 print("저장:", xl)
 pd.set_option("display.width", 250)

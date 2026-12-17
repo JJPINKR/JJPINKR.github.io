@@ -1,4 +1,6 @@
-"""2026년 1~9월 경제일간지 경제뉴스 의제·키워드·특성추출 분석 (프로젝트 계획서 기준)
+"""2026년 1~9월 경제일간지 경제뉴스 의제·키워드 분석 (프로젝트 계획서 기준)
+
+키워드는 빅카인즈 '키워드' 항목을 쓰며, 정제 규칙(common.tokens)과 광고성 기사 제외는 다른 분석 코드와 같다.
 
 사용법: python analysis/analyze.py <작업폴더>
   <작업폴더>/월별통합/*.xlsx (빅카인즈 월별 통합 파일)을 읽고, <작업폴더>/분석결과/ 에 표와 그래프를 저장한다.
@@ -15,6 +17,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common  # noqa: E402
+from common import disp, tokens  # noqa: E402
+
 ROOT = sys.argv[1]
 OUT = os.path.join(ROOT, "분석결과")
 os.makedirs(OUT, exist_ok=True)
@@ -23,10 +29,10 @@ plt.rcParams["axes.unicode_minus"] = False
 plt.rcParams["figure.dpi"] = 110
 
 MEDIA = ["서울경제", "머니투데이", "매일경제", "헤럴드경제", "한국경제", "아시아경제", "이투데이", "이데일리", "파이낸셜뉴스"]
-KWCOL, TRCOL = "키워드", "특성추출(가중치순 상위 50개)"
+KWCOL = "키워드"
 
 # ------------------------------------------------------------------ 1. 적재·정제
-cols = ["뉴스 식별자", "일자", "언론사", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, TRCOL, "URL", "분석제외 여부"]
+cols = ["뉴스 식별자", "일자", "언론사", "기고자", "제목", "통합 분류1", "통합 분류2", "통합 분류3", KWCOL, "URL", "분석제외 여부"]
 raw = pd.concat(
     [pd.read_excel(f, usecols=cols, dtype=str) for f in sorted(glob.glob(os.path.join(ROOT, "월별통합", "*.xlsx")))],
     ignore_index=True,
@@ -37,7 +43,10 @@ log.append(("빅카인즈 '분석제외'(중복·예외) 제거 후", len(df)))
 df = df.drop_duplicates("URL")
 log.append(("URL 중복 제거 후", len(df)))
 df = df.drop_duplicates("뉴스 식별자")
-log.append(("뉴스 식별자 중복 제거 후 (= 최종 분석 대상)", len(df)))
+log.append(("뉴스 식별자 중복 제거 후", len(df)))
+common.REPORTERS.update(df["기고자"].dropna().str.findall(common.REPORTER_PATTERN).explode().dropna())
+df = df[~df[KWCOL].fillna("").str.lower().str.contains("스탁론")]
+log.append(("광고성(스탁론) 기사 제외 후 (= 최종 분석 대상)", len(df)))
 df = df.reset_index(drop=True)
 df["월"] = df["일자"].str[:6].map(lambda s: f"{int(s[4:])}월")
 MONTHS = [f"{i}월" for i in range(1, 10)]
@@ -108,25 +117,7 @@ for m in MEDIA:
     rows.append(p.reset_index())
 ag_persist_media = pd.concat(rows, ignore_index=True)
 
-# ------------------------------------------------------------------ 3. 키워드·특성추출 분석
-NUMLIKE = re.compile(r"^[\d.,%~\-+/]+[가-힣]{0,2}$")
-STOP = set(MEDIA) | {"mt", "머니투데이", "이투데이", "이데일리", "파이낸셜뉴스", "헤럴드경제", "아시아경제", "서울경제", "매일경제", "한국경제"}
-
-
-def tokens(s):
-    out = set()
-    for t in s.split(","):
-        t = t.strip().lower()
-        if len(t) < 2 or NUMLIKE.match(t) or t in STOP:
-            continue
-        out.add(t)
-    return out
-
-
-def disp(t):
-    return t.upper() if t.isascii() and len(t) <= 4 else t
-
-
+# ------------------------------------------------------------------ 3. 키워드 분석
 def count_tokens(col):
     by = {}
     for (m, mo), idx in df.groupby(["언론사", "월"]).groups.items():
@@ -201,11 +192,23 @@ def analyze(col, label):
         return [by_month[mo][tl] / N_M[mo] * 100 for mo in MONTHS]
 
     return dict(media_long=media_long, media_wide=media_wide, month_long=month_long, month_wide=month_wide, mm_long=mm_long,
-                persist_all=persist_all, persist_media=persist_media, series=series, by_media=by_media, label=label)
+                persist_all=persist_all, persist_media=persist_media, series=series, by_media=by_media, by_month=by_month, label=label)
 
 
 KW = analyze(KWCOL, "키워드")
-TR = analyze(TRCOL, "특성추출")
+
+# 월별 급등 키워드: 빈도 상위는 '시장·확대·기업' 같은 일반어가 매달 차지하므로,
+# 어느 달에 MIN_PEAK% 이상 나온 단어 가운데 최고 월 비율이 9개월 평균의 몇 배인지(급등 배율)로 순위를 매긴다.
+MIN_PEAK = 3.0
+_bm = KW["by_month"]
+_words = {w for mo in MONTHS for w, c in _bm[mo].items() if c / N_M[mo] * 100 >= MIN_PEAK}
+_rows = []
+for w in _words:
+    sh = [_bm[mo][w] / N_M[mo] * 100 for mo in MONTHS]
+    k = int(np.argmax(sh))
+    _rows.append({"키워드": disp(w), "월평균 비율(%)": np.mean(sh), "최고 비율(%)": sh[k], "최고 월": MONTHS[k],
+                  "급등 배율": sh[k] / np.mean(sh), **dict(zip(MONTHS, sh))})
+SPIKE = pd.DataFrame(_rows).sort_values("급등 배율", ascending=False).reset_index(drop=True)
 
 # ------------------------------------------------------------------ 4. 엑셀 저장
 overview = pd.DataFrame(log, columns=["단계", "기사 수"])
@@ -228,13 +231,7 @@ sheets = {
     "11_키워드_언론사x월Top10": KW["mm_long"].round(2),
     "12_키워드_지속성(전체)": KW["persist_all"].round(2),
     "13_키워드_지속성(언론사)": KW["persist_media"].round(2),
-    "14_특성추출_언론사Top10": TR["media_wide"],
-    "15_특성추출_언론사Top10(상세)": TR["media_long"].round(2),
-    "16_특성추출_월별Top10": TR["month_wide"],
-    "17_특성추출_월별Top10(상세)": TR["month_long"].round(2),
-    "18_특성추출_언론사x월Top10": TR["mm_long"].round(2),
-    "19_특성추출_지속성(전체)": TR["persist_all"].round(2),
-    "20_특성추출_지속성(언론사)": TR["persist_media"].round(2),
+    "14_키워드_월별급등": SPIKE.round(2),
 }
 xl = os.path.join(OUT, "분석결과표.xlsx")
 with pd.ExcelWriter(xl, engine="openpyxl") as w:
@@ -249,7 +246,7 @@ with pd.ExcelWriter(xl, engine="openpyxl") as w:
     for name, t in sheets.items():
         if t is None:
             continue
-        keep_index = name[:2] in {"01", "02", "03", "05", "07", "09", "14", "16"}
+        keep_index = name[:2] in {"01", "02", "03", "05", "07", "09"}
         t.to_excel(w, sheet_name=name[:31], index=keep_index)
     from openpyxl.styles import Font
     for ws in w.book.worksheets:
@@ -308,7 +305,7 @@ fig.suptitle("언론사별 월별 의제 포함률(%) 추이 — 전체 상위 5
 save(fig, "03_의제_월별추이_언론사별.png")
 
 
-# 5-4 언론사별 Top10 막대 (키워드 / 특성추출)
+# 5-4 언론사별 Top10 막대
 def media_bars(R, fname, title):
     fig, axes = plt.subplots(3, 3, figsize=(15, 13))
     for ax, m in zip(axes.ravel(), MEDIA):
@@ -323,7 +320,6 @@ def media_bars(R, fname, title):
 
 
 media_bars(KW, "04_키워드_언론사별Top10.png", "언론사별 키워드 상위 10개 — 해당 언론사 전체 기사 중 포함 기사 비율(%)")
-media_bars(TR, "05_특성추출_언론사별Top10.png", "언론사별 특성추출 상위 10개 — 해당 언론사 전체 기사 중 포함 기사 비율(%)")
 
 
 # 5-5 월별 추이 + 지속성
@@ -345,7 +341,23 @@ def trend(R, fname, title):
 
 
 trend(KW, "06_키워드_월별추이_지속성.png", "키워드 월별 추이와 지속성 (9개 언론사 전체)")
-trend(TR, "07_특성추출_월별추이_지속성.png", "특성추출 월별 추이와 지속성 (9개 언론사 전체)")
+
+# 5-5b 월별 급등 키워드
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(15, 5.5), gridspec_kw={"width_ratios": [1.6, 1]})
+for i, t in enumerate(SPIKE["키워드"].head(8)):
+    a1.plot(MONTHS, SPIKE.loc[i, MONTHS].astype(float), marker="o", ms=4, label=t, color=C[i])
+a1.set_ylabel("포함 기사 비율(%)")
+a1.set_title("급등 배율 상위 8개 키워드의 월별 비율")
+a1.legend(ncol=2, fontsize=9)
+a1.grid(alpha=0.3)
+q = SPIKE.head(15).iloc[::-1]
+a2.barh(q["키워드"] + " (" + q["최고 월"] + ")", q["급등 배율"], color="#4c78a8")
+for y, v in enumerate(q["급등 배율"]):
+    a2.text(v, y, f" {v:.1f}배", va="center", fontsize=8)
+a2.set_xlim(0, q["급등 배율"].max() * 1.2)
+a2.set_title(f"최고 월 비율 ÷ 9개월 평균 (최고 월 {MIN_PEAK:.0f}% 이상 단어)")
+fig.suptitle("월별 급등 키워드 (9개 언론사 전체)", y=1.0)
+save(fig, "07_키워드_월별급등.png")
 
 # 5-6 의제 지속성 (월별 상위3 포함 월수)
 fig, ax = plt.subplots(figsize=(10, 5.5))
@@ -363,7 +375,8 @@ print(overview.to_string(index=False))
 print("\n[의제 언론사별 %]\n", ag_media_pct.round(1).to_string())
 print("\n[의제 월별 %]\n", ag_month_pct.round(1).to_string())
 print("\n[의제 지속성]\n", ag_persist_all.round(1).to_string())
-for R in (KW, TR):
+for R in (KW,):
     print(f"\n[{R['label']} 언론사 Top10]\n", R["media_wide"].to_string())
     print(f"\n[{R['label']} 월별 Top10]\n", R["month_wide"].to_string())
+    print("\n[월별 급등]\n", SPIKE.head(25).round(1).to_string())
     print(f"\n[{R['label']} 지속성 상위]\n", R["persist_all"].head(20).round(1).drop(columns=["상위10 포함 월"]).to_string())
