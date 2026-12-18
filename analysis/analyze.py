@@ -341,22 +341,38 @@ def trend(R, fname, title):
 
 trend(KW, "06_키워드_월별추이_지속성.png", "키워드 월별 추이와 지속성 (9개 언론사 전체)")
 
-# 5-5b 월별 급등 키워드
-fig, (a1, a2) = plt.subplots(1, 2, figsize=(15, 5.5), gridspec_kw={"width_ratios": [1.6, 1]})
-for i, t in enumerate(SPIKE["키워드"].head(8)):
-    a1.plot(MONTHS, SPIKE.loc[i, MONTHS].astype(float), marker="o", ms=4, label=t, color=C[i])
-a1.set_ylabel("포함 기사 비율(%)")
-a1.set_title("급등 배율 상위 8개 키워드의 월별 비율")
-a1.legend(ncol=2, fontsize=9)
-a1.grid(alpha=0.3)
+# 5-5b 월별 급등 키워드: 보고서에서 읽기 쉽도록 추이(07a)와 배율 순위(07b)를 따로 그린다
+SP_LAB = SPIKE["키워드"].map(lambda t: re.sub(r"[a-z]+", lambda m: m.group().upper(), t))   # 스페이스x → 스페이스X
+
+# 07a: 급등 배율 상위 8개 키워드의 월별 포함률 (각 선의 정점에 이름 표시)
+LABEL_OFFSET = {"신년사": (8, -6), "그린란드": (8, -4), "주주총회": (10, -16)}   # 겹치는 이름만 위치 조정
+fig, ax = plt.subplots(figsize=(10, 5.2), dpi=150)
+for i in range(8):
+    y = SPIKE.loc[i, MONTHS].astype(float).values
+    ax.plot(MONTHS, y, marker="o", ms=5, lw=2, color=C[i], label=SP_LAB[i])
+    k = int(y.argmax())
+    ax.annotate(SP_LAB[i], (k, y[k]), xytext=LABEL_OFFSET.get(SP_LAB[i], (8, 2)), textcoords="offset points",
+                fontsize=10, color=C[i], fontweight="bold")
+ax.set_ylabel("포함 기사 비율(%)", fontsize=11)
+ax.set_title("급등 배율 상위 8개 키워드의 월별 포함률", fontsize=13)
+ax.tick_params(labelsize=10)
+ax.set_ylim(0, SPIKE.loc[:7, MONTHS].astype(float).values.max() * 1.18)
+ax.legend(ncol=4, fontsize=10, loc="upper center", bbox_to_anchor=(0.5, -0.1), frameon=False)
+ax.grid(alpha=0.3)
+save(fig, "07a_키워드_월별급등_추이.png")
+
+# 07b: 급등 배율 상위 15개 키워드
 q = SPIKE.head(15).iloc[::-1]
-a2.barh(q["키워드"] + " (" + q["최고 월"] + ")", q["급등 배율"], color="#4c78a8")
+fig, ax = plt.subplots(figsize=(10, 5.6), dpi=150)
+ax.barh(SP_LAB[q.index] + " (" + q["최고 월"] + ")", q["급등 배율"], color="#4c78a8")
 for y, v in enumerate(q["급등 배율"]):
-    a2.text(v, y, f" {v:.1f}배", va="center", fontsize=8)
-a2.set_xlim(0, q["급등 배율"].max() * 1.2)
-a2.set_title(f"최고 월 비율 ÷ 9개월 평균 (최고 월 {MIN_PEAK:.0f}% 이상 단어)")
-fig.suptitle("월별 급등 키워드 (9개 언론사 전체)", y=1.0)
-save(fig, "07_키워드_월별급등.png")
+    ax.text(v, y, f" {v:.1f}배", va="center", fontsize=10)
+ax.set_xlim(0, q["급등 배율"].max() * 1.15)
+ax.set_xlabel("급등 배율 (최고 월 포함률 ÷ 9개월 월평균)", fontsize=11)
+ax.set_title(f"급등 배율 상위 15개 키워드 (최고 월 포함률 {MIN_PEAK:.0f}% 이상 단어)", fontsize=13)
+ax.tick_params(labelsize=10.5)
+ax.grid(axis="x", alpha=0.3)
+save(fig, "07b_키워드_월별급등_배율.png")
 
 # 5-6 의제 지속성 (월별 상위3 포함 월수)
 fig, ax = plt.subplots(figsize=(10, 5.5))
